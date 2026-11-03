@@ -6,5 +6,5 @@
    core_unix.time_stamp_counter core_kernel.timing_wheel
    core_kernel.tuple_pool unique)
  (preprocess
-  (pps ppx_jane))
+  (pps ppx_jane -compare-require-explicit-locality))
  (ocamlopt_flags :standard -O3))

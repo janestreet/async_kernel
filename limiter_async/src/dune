@@ -3,4 +3,4 @@
  (public_name async_kernel.limiter_async)
  (libraries async_kernel core core_kernel.limiter)
  (preprocess
-  (pps ppx_jane)))
+  (pps ppx_jane -compare-require-explicit-locality)))

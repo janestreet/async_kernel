@@ -11,7 +11,7 @@ module Flushed_result = struct
     [ `Ok
     | `Reader_closed
     ]
-  [@@deriving compare ~localize, equal ~localize, sexp_of]
+  [@@deriving compare, equal, sexp_of]
 
   let combine (l : t list) =
     match List.mem l `Reader_closed ~equal with

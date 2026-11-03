@@ -15,7 +15,7 @@ module _ : sig end = struct
     ; mutable at : Time_ns.t
     ; callback : unit -> unit
     ; execution_context : Execution_context.t
-    ; mutable interval : Time_ns.Span.t option
+    ; mutable interval : Time_ns.Span.t or_null
     ; mutable next_fired : Option.t
     ; mutable prev_fired : Option.t
     ; mutable status : Status.t

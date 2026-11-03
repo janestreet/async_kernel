@@ -12,7 +12,7 @@ module Or_timeout = struct
     [ `Result of 'a
     | `Timeout
     ]
-  [@@deriving compare ~localize, sexp_of]
+  [@@deriving compare, sexp_of]
 end
 
 module type Clock = sig

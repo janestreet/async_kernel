@@ -1,6 +1,6 @@
 (** Internal to Async -- see {!Deferred} for the public API. *)
 
-[@@@implicit_kind: 'a * 'b]
+[@@@implicit_kind: 'a * 'b * 'a_nn]
 
 open! Core
 open! Import
@@ -10,9 +10,10 @@ type +'a t = 'a Types.Deferred.t [@@deriving sexp_of]
 
 include Invariant.S1 with type 'a t := 'a t
 
-val of_ivar : 'a Ivar0.t -> 'a t
-val create : ('a Ivar0.t -> unit) -> 'a t
+val of_ivar : 'a Ivar1.t -> 'a t
+val create : ('a Ivar1.t -> unit) -> 'a t
 val peek : 'a t -> 'a option
+val peek_or_null : 'a_nn t -> 'a_nn or_null
 val value_exn : 'a t -> 'a
 val is_determined : 'a t -> bool
 val return : 'a -> 'a t

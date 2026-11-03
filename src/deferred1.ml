@@ -7,7 +7,7 @@ include Deferred0
    accumulate handlers. *)
 let never () = Ivar.read (Ivar.create ())
 
-module M = Base.Monad.Make [@kind value_or_null mod maybe_null] (struct
+module M = Base.Monad.Make (struct
     include Deferred0
 
     let map (type a b) (t : a t) ~(f : a -> b) =

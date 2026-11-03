@@ -1,6 +1,6 @@
 open! Core
 open! Import
-module Ivar = Ivar0
+module Ivar = Ivar1
 module Handler = Ivar.Handler
 
 (* Deferreds present a covariant view of ivars. We could actually implement deferreds
@@ -34,6 +34,7 @@ let to_ivar (type a) t : a Ivar.t = Obj.magic (t : a t)
 let invariant invariant_a t = Ivar.invariant invariant_a (to_ivar t)
 let sexp_of_t sexp_of_a t = Ivar.sexp_of_t sexp_of_a (to_ivar t)
 let peek (type a) (t : a t) = Ivar.peek (to_ivar t)
+let peek_or_null (type a) (t : a t) = Ivar.peek_or_null (to_ivar t)
 let return : 'a. 'a -> 'a t = fun a -> of_ivar (Ivar.create_full a)
 let is_determined (type a) (t : a t) = Ivar.is_full (to_ivar t)
 

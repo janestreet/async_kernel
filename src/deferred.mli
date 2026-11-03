@@ -4,7 +4,7 @@
     at some point become determined with value v, and will henceforth always be determined
     with value v. *)
 
-[@@@implicit_kind: 'a]
+[@@@implicit_kind: 'a * 'a_nn]
 
 open! Core
 open! Import
@@ -27,6 +27,9 @@ val upon : 'a t -> ('a -> unit) -> unit
 
 (** [peek t] returns [Some v] iff [t] is determined with value [v]. *)
 val peek : 'a t -> 'a option
+
+(** [peek_or_null t] is like [peek t] but returns an or_null to avoid allocating *)
+val peek_or_null : 'a_nn t -> 'a_nn or_null
 
 (** [value_exn t] returns [v] if [t] is determined with value [v], and raises otherwise. *)
 val value_exn : 'a t -> 'a
@@ -75,10 +78,10 @@ val is_determined : 'a t -> bool
     In general, for deferreds that are allocated by [let%bind] to be garbage collected
     quickly, it is sufficient that the allocating bind be executed in tail-call position
     of the right-hand side of an outer bind. *)
-include Base.Monad.S [@kind value_or_null mod maybe_null] with type 'a t := 'a t
+include Base.Monad.S with type 'a t := 'a t
 
 module Infix : sig
-  include Base.Monad.Infix [@kind value_or_null mod maybe_null] with type 'a t := 'a t
+  include Base.Monad.Infix with type 'a t := 'a t
 
   val ( >>> ) : 'a t -> ('a -> unit) -> unit
 end

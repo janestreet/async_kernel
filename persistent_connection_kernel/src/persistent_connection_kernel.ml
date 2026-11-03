@@ -198,9 +198,19 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
     ;;
 
     let abort_reconnecting_with_no_active_connection t =
-      Ivar.fill_exn t.close_started ();
-      Ivar.fill_exn t.close_finished ();
-      Ivar.fill_exn t.conn `Close_started
+      (* [close] may have filled [close_started] while the connection attempt was in
+         flight. If so, it is waiting on [t.conn] and will fill [close_finished] itself
+         once we fill [t.conn] below. Otherwise we are the only closer and own both. *)
+      if Ivar.is_empty t.close_started
+      then (
+        Ivar.fill_exn t.close_started ();
+        Ivar.fill_exn t.close_finished ());
+      Ivar.fill_exn t.conn `Close_started;
+      (* This is slightly strange but is an incremental step to try and make the control
+         flow less footgun-y by adding a roadbump to using this in the main
+         [create_with_connect_context]'s [Deferred.repeat_until_finished] and not being
+         [`Finished]. *)
+      `Finished ()
     ;;
 
     let create_with_connect_context
@@ -256,7 +266,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
         ; close_started = Ivar.create ()
         ; close_finished
         ; abort = abort_ivar
-        ; address_equal = Address.equal
+        ; address_equal = (fun a b -> Address.equal a b)
         ; sexp_of_address = Address.sexp_of_t
         ; connect_context = context
         ; parent_monitor = Monitor.current ()
@@ -270,8 +280,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
         match%bind try_connecting_until_successful t with
         | `Close_started -> return (`Finished ())
         | `Aborted (_ : Error.t) ->
-          abort_reconnecting_with_no_active_connection t;
-          return (`Finished ())
+          return (abort_reconnecting_with_no_active_connection t)
         | `Ok (conn, ready_to_retry_connecting) ->
           let%bind () = handle_event t (Connected conn) in
           let%bind () = Conn.close_finished conn in
@@ -294,9 +303,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
             `Finished ())
           else (
             match Ivar.peek t.abort with
-            | Some (_ : Error.t) ->
-              abort_reconnecting_with_no_active_connection t;
-              `Finished ()
+            | Some (_ : Error.t) -> abort_reconnecting_with_no_active_connection t
             | None -> `Repeat ()));
       t
     ;;
@@ -487,7 +494,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
 end
 
 module Default_connection_error = struct
-  type t = Error.t [@@deriving equal ~localize, sexp_of]
+  type t = Error.t [@@deriving equal, sexp_of]
 
   let of_exception_error e = e
   let to_error e = e

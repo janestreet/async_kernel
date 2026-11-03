@@ -2,11 +2,7 @@ open! Core
 
 [@@@implicit_kind: 'ok * 'ok1 * 'ok2 * 'ok3]
 
-include
-  Monad.S2
-  [@kind value_or_null mod maybe_null]
-  with type ('ok, 'err) t = ('ok, 'err) Result.t Deferred1.t
-(** @open *)
+include Monad.S2 with type ('ok, 'err) t = ('ok, 'err) Result.t Deferred1.t (** @open *)
 
 val fail : 'err -> (_, 'err) t
 

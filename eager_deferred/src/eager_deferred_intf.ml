@@ -93,6 +93,7 @@ module type Eager_deferred1 = sig
   val never : unit -> _ t
   val ok : 'a t -> ('a, _) Core.Result.t t
   val peek : 'a t -> 'a option
+  val peek_or_null : 'a t -> 'a or_null
   val unit : unit t
   val upon : 'a t -> ('a -> unit) -> unit
   val value_exn : 'a t -> 'a

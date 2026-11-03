@@ -14,7 +14,7 @@ type how =
         example, they differ in the [Or_error] monad). *)
   | `Max_concurrent_jobs of int
   ]
-[@@deriving sexp_of ~portable]
+[@@deriving sexp_of]
 
 module type S_generic_unindexed = sig
   type ('a, 'e) monad

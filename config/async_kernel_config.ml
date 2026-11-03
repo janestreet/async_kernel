@@ -7,7 +7,7 @@ let concat = String.concat
 
 module Validated = struct
   include Validated
-  module%template Make = Make [@modality portable]
+  module Make = Make
 end
 
 module Epoll_max_ready_events = Validated.Make (struct
@@ -103,7 +103,7 @@ module Debug_tag = struct
       | Thread_pool
       | Thread_safe
       | Writer
-    [@@deriving compare ~localize, sexp]
+    [@@deriving compare, sexp]
 
     let equal = [%compare.equal: t]
   end
