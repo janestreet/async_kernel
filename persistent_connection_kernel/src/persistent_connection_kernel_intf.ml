@@ -7,8 +7,8 @@ open! Async_kernel
 
 (** The address of a service to which one can connect. E.g. [Host_and_port.t] is a
     reasonable choice when making a TCP connection. *)
-module type Address = sig
-  type t [@@deriving equal, sexp_of]
+module type%template [@mode m = (local, global)] Address = sig
+  type t [@@deriving (equal [@mode.explicit m]), sexp_of]
 end
 
 module type Closable = sig
@@ -145,36 +145,38 @@ module type S' = sig
       connection code more deterministically testable. They default to
       [`State Random.State.default] and [Time_source.wall_clock ()], respectively. If
       random_state is set to [`Non_random], retry_delay will be used directly. *)
-  val create
+  val%template create
     :  server_name:string
     -> ?on_event:('address Event.t -> unit Deferred.t)
     -> ?retry_delay:(unit -> Time_ns.Span.t)
     -> ?random_state:[ `Non_random | `State of Random.State.t ]
     -> ?time_source:Time_source.t
     -> connect:('address -> (conn, conn_error) Result.t Deferred.t)
-    -> address:(module Address with type t = 'address)
+    -> address:((module Address with type t = 'address)[@mode m])
     -> (unit -> ('address, conn_error) Result.t Deferred.t)
     -> t
+  [@@mode m = (local, global)]
 
   (** Like [create], but passes a [Connect_context.t] to the [connect] callback. This
       allows the callback to abort the persistent connection from within the connect logic
       (e.g., after repeated failures in post-connection setup). *)
-  val create_with_connect_context
+  val%template create_with_connect_context
     :  server_name:string
     -> ?on_event:('address Event.t -> unit Deferred.t)
     -> ?retry_delay:(unit -> Time_ns.Span.t)
     -> ?random_state:[ `Non_random | `State of Random.State.t ]
     -> ?time_source:Time_source.t
     -> connect:(Connect_context.t -> 'address -> (conn, conn_error) Result.t Deferred.t)
-    -> address:(module Address with type t = 'address)
+    -> address:((module Address with type t = 'address)[@mode m])
     -> (unit -> ('address, conn_error) Result.t Deferred.t)
     -> t
+  [@@mode m = (local, global)]
 end
 
 module type S = S' with type conn_error := Error.t
 
 module type Persistent_connection_kernel = sig
-  module type Address = Address
+  module type%template [@mode m = (local, global)] Address = Address [@mode m]
   module type Closable = Closable
   module type Connection_error = Connection_error
 

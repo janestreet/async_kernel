@@ -24,29 +24,30 @@ let main_execution_context = (t ()).main_execution_context
 
 module Project : sig @@ portable
   val external_jobs
-    :  (t, 'k) Capsule.Data.t
-    -> ( External_job.t Unique.Lockfree_single_consumer_queue.t Modes.Contended.t
-         , 'k )
-         Capsule.Data.t
+    :  (Scheduler.t, 'k) Capsule.Data.t
+    -> ('k Types.External_jobs.Inner.t, 'k) Capsule.Data.t
 
   val thread_safe_external_job_hook
     :  (t, 'k) Capsule.Data.t
     -> ((unit -> unit) Atomic.t, 'k) Capsule.Data.t
 end = struct
-  (* It it always sound to project out an immutable field of a record within a
-     [Capsule.Data.t] into a [Capsule.Data.t] within the same capsule. Soon this will be
-     supported by the language directly, but in the meantime we have to use magic. *)
+  [%%template let external_jobs t_data = Capsule.Prim.Data.idx t_data (.external_jobs)]
 
-  external magic_unwrap_capsule : ('a, 'k) Capsule.Data.t -> 'a @@ portable = "%identity"
-
-  let external_jobs t =
-    Capsule.Prim.Data.inject { contended = (magic_unwrap_capsule t).external_jobs }
+  let thread_safe_external_job_hook t_data =
+    Capsule.Prim.Data.idx t_data (.thread_safe_external_job_hook)
   ;;
 
-  let thread_safe_external_job_hook t =
-    Capsule.Prim.Data.inject (magic_unwrap_capsule t).thread_safe_external_job_hook
+  module M = Implicit_capsule.Make (Types.External_jobs.Inner)
+
+  let external_jobs
+    : type k.
+      (Scheduler.t, k) Capsule.Data.t -> (k Types.External_jobs.Inner.t, k) Capsule.Data.t
+    =
+    fun t_data -> external_jobs t_data |> M.extract_value_within_capsule
   ;;
 end
+
+let external_jobs t_data = Capsule.Data.get_id (Project.external_jobs t_data)
 
 let can_run_a_job t =
   num_pending_jobs t > 0
@@ -160,26 +161,62 @@ let max_num_jobs_per_priority_per_cycle t =
 let set_thread_safe_external_job_hook t f = Atomic.set t.thread_safe_external_job_hook f
 
 let has_pending_external_jobs t =
-  not (Unique.Lockfree_single_consumer_queue.is_empty t.external_jobs)
+  let (P { access = _; value = jobs }) = t.external_jobs in
+  not (Unique.Lockfree_single_consumer_queue.is_empty jobs)
 ;;
 
 let portable_enqueue_external_job t execution_context f a =
-  let external_jobs = t |> Project.external_jobs |> Capsule.Prim.Data.project in
+  let external_jobs = external_jobs t in
   let job = External_job.Encapsulated.create ~execution_context ~f ~a in
-  Unique.Lockfree_single_consumer_queue.enqueue external_jobs.contended job;
+  Unique.Lockfree_single_consumer_queue.enqueue external_jobs job;
   let thread_safe_external_job_hook =
     t |> Project.thread_safe_external_job_hook |> Capsule.Prim.Data.project |> Atomic.get
   in
   thread_safe_external_job_hook ()
 ;;
 
-let[@inline] thread_safe_enqueue_external_job t execution_context f a =
-  let execution_context = Capsule.Initial.Data.wrap execution_context in
-  let f =
-    Capsule.Prim.Data.wrap_once ~access:Capsule.Initial.access (fun #(_, a) -> f a)
+module%template Thread_safe_enqueue_external_job = struct
+  type scheduler = t
+
+  type ('a, 'k) t =
+    #{ scheduler : (scheduler, 'k) Capsule.Data.t @@ aliased many
+     ; execution_context : (Execution_context.t, 'k) Capsule.Data.t @@ aliased many
+     ; f : (#('k Capsule.Access.t * 'a) @ unique -> unit, 'k) Capsule.Data.t @@ aliased
+     ; a : ('a, 'k) Capsule.Data.t @@ many
+     }
+
+  let[@mode many] make ~access ~scheduler ~execution_context ~f a =
+    let scheduler = Capsule.Data.wrap scheduler ~access in
+    let execution_context = Capsule.Data.wrap execution_context ~access in
+    let f = Capsule.Data.wrap ~access (fun #(_, a) -> f a.aliased) in
+    let a = (Capsule.Prim.Data.wrap [@mode unique]) ~access { aliased = a } in
+    #{ scheduler; execution_context; f; a }
+  ;;
+
+  let[@mode once] make ~access ~scheduler ~execution_context ~f a =
+    let scheduler = Capsule.Data.wrap scheduler ~access in
+    let execution_context = Capsule.Data.wrap execution_context ~access in
+    let f = (Capsule.Prim.Data.wrap [@mode once]) ~access (fun #(_, a) -> f a) in
+    let a = (Capsule.Prim.Data.wrap [@mode unique]) ~access a in
+    #{ scheduler; execution_context; f; a }
+  ;;
+
+  let enqueue #{ scheduler; execution_context; f; a } =
+    portable_enqueue_external_job scheduler execution_context f a
+  ;;
+end
+
+let%template[@inline] thread_safe_enqueue_external_job t execution_context f a =
+  let (P access) = Capsule.Access.current () in
+  let job =
+    (Thread_safe_enqueue_external_job.make [@mode once])
+      ~access
+      ~scheduler:t
+      ~execution_context
+      ~f
+      a
   in
-  let a = Capsule.Prim.Data.wrap_unique ~access:Capsule.Initial.access a in
-  portable_enqueue_external_job (Capsule.Initial.Data.wrap t) execution_context f a
+  Thread_safe_enqueue_external_job.enqueue job
 ;;
 
 let set_event_added_hook t f = t.event_added_hook <- Some f
@@ -187,19 +224,53 @@ let set_job_queued_hook t f = t.job_queued_hook <- Some f
 
 let create_alarm t f =
   let execution_context = current_execution_context t in
-  Gc.Expert.Alarm.create (fun () ->
-    if not t.reset_in_forked_process
-    then
-      thread_safe_enqueue_external_job
-        t
-        execution_context
-        (fun { aliased = f } -> f ())
-        { aliased = f })
+  let reset_in_forked_process = t.reset_in_forked_process in
+  let (P access) = Capsule.Access.current () in
+  let job =
+    Thread_safe_enqueue_external_job.make ~access ~scheduler:t ~execution_context ~f ()
+  in
+  Gc.Expert.Alarm.create_portable (fun () ->
+    if not (Atomic.get reset_in_forked_process)
+    then Thread_safe_enqueue_external_job.enqueue job)
 ;;
+
+(* Soundness of commuting [Heap_block.t] and [Capsule.Data.t]:
+
+   A ['a Heap_block.t] is just a ['a], with typing proof that ['a] is a pointer to a
+   heap-block.
+
+   A [('a, _) Capsule.Data.t] at runtime is just the ['a], and so if one of these is a
+   pointer to a heap-block, then both of them are.
+
+   Since wrapping/unwrapping a ['a Heap_block.t] has no runtime effect and doesn't
+   interact with capsules, this can be done within a [Capsule.Data.t] without having
+   [Capsule.Access.t] to the capsule.
+*)
+
+external commute_heap_block_capsule
+  :  ('a Heap_block.t, 'k) Capsule.Data.t
+  -> ('a, 'k) Capsule.Data.t Heap_block.t
+  @@ portable
+  = "%identity"
+
+external commute_capsule_heap_block
+  :  ('a, 'k) Capsule.Data.t Heap_block.t
+  -> ('a Heap_block.t, 'k) Capsule.Data.t
+  @@ portable
+  = "%identity"
 
 let add_finalizer t heap_block f =
   let execution_context = current_execution_context t in
-  let finalizer { aliased = heap_block } =
+  let reset_in_forked_process = t.reset_in_forked_process in
+  let (P access) = Capsule.Access.current () in
+  let enqueue =
+    let[@inline] wrap x = Capsule.Data.wrap ~access x in
+    let t = wrap t in
+    let execution_context = wrap execution_context in
+    let f = wrap (fun #(_, { aliased = a }) -> f a) in
+    fun heap_block -> portable_enqueue_external_job t execution_context f heap_block
+  in
+  let finalizer heap_block =
     (* Here we can be in any thread, and may not be holding the async lock. So, we can
        only do thread-safe things.
 
@@ -213,23 +284,22 @@ let add_finalizer t heap_block f =
        finalizer to run again. Also, OCaml does not impose any requirement on finalizer
        functions that they need to dispose of the block, so it's fine that we keep
        [heap_block] around until later. *)
-    if not t.reset_in_forked_process
+    if not (Atomic.get reset_in_forked_process)
     then (
       if Debug.finalizers then Debug.log_string "enqueueing finalizer";
-      thread_safe_enqueue_external_job
-        t
-        execution_context
-        (fun { aliased } -> f aliased)
-        { aliased = heap_block })
+      enqueue heap_block)
   in
+  let heap_block = Capsule.Data.wrap ~access heap_block |> commute_heap_block_capsule in
   if Debug.finalizers then Debug.log_string "adding finalizer";
-  let finalizer =
-    Core.Gc.Expert.With_leak_protection.protect_finalizer heap_block (fun heap_block ->
-      finalizer { aliased = heap_block })
+  let%template finalizer =
+    (Core.Gc.Expert.With_leak_protection.protect_finalizer [@mode portable])
+      heap_block
+      (fun heap_block ->
+         finalizer (Capsule.Prim.Data.aliased (commute_capsule_heap_block heap_block)))
   in
   (* We use [Caml.Gc.finalise] instead of [Core.Gc.add_finalizer] because the latter has
      its own wrapper around [Caml.Gc.finalise] to run finalizers synchronously. *)
-  try Stdlib.Gc.finalise finalizer heap_block with
+  try Basement.Stdlib_shim.Gc.Safe.finalise finalizer heap_block with
   | Invalid_argument _ ->
     (* [Heap_block] ensures that this will only fail for static data, in which case we can
        drop the finalizer since the block will never be collected. *)
@@ -243,24 +313,25 @@ let add_finalizer_exn t x f =
 
 let add_finalizer_last t heap_block f =
   let execution_context = current_execution_context t in
+  let reset_in_forked_process = t.reset_in_forked_process in
+  let (P access) = Capsule.Access.current () in
+  let job =
+    Thread_safe_enqueue_external_job.make ~access ~scheduler:t ~execution_context ~f ()
+  in
   let finalizer () =
     (* Here we can be in any thread, and may not be holding the async lock. So, we can
        only do thread-safe things. *)
-    if not t.reset_in_forked_process
+    if not (Atomic.get reset_in_forked_process)
     then (
       if Debug.finalizers
       then Debug.log_string "enqueueing finalizer (using 'last' semantic)";
-      thread_safe_enqueue_external_job
-        t
-        execution_context
-        (fun { aliased = f } -> f ())
-        { aliased = f })
+      Thread_safe_enqueue_external_job.enqueue job)
   in
   if Debug.finalizers then Debug.log_string "adding finalizer (using 'last' semantic)";
   (* We use [Caml.Gc.finalise_last] instead of [Core.Gc.add_finalizer_last] because the
      latter has its own wrapper around [Caml.Gc.finalise_last] to run finalizers
      synchronously. *)
-  try Stdlib.Gc.finalise_last finalizer heap_block with
+  try Basement.Stdlib_shim.Gc.Safe.finalise_last finalizer heap_block with
   | Invalid_argument _ ->
     (* [Heap_block] ensures that this will only fail for static data, in which case we can
        drop the finalizer since the block will never be collected. *)
@@ -276,11 +347,8 @@ let force_current_cycle_to_end t =
   Job_queue.set_jobs_left_this_cycle t.normal_priority_jobs 0
 ;;
 
-(* We preallocate [send_exn] to avoid allocating it on each call to [advance_clock]. *)
-let send_exn = Some Monitor.send_exn
-
 let advance_clock t ~now =
-  Synchronous_time_source0.advance_internal t.time_source ~to_:now ~send_exn
+  Synchronous_time_source1.advance_internal t.time_source ~to_:now
 ;;
 
 let run_cycle ?(local_ additional_cycle_time = Time_ns.Span.zero) t =
@@ -354,7 +422,7 @@ let make_async_unusable () =
 ;;
 
 let reset_in_forked_process () =
-  (Capsule.Initial.Data.unwrap (Atomic.get t_ref)).reset_in_forked_process <- true;
+  Atomic.set (Capsule.Initial.Data.unwrap (Atomic.get t_ref)).reset_in_forked_process true;
   if debug then Debug.log_string "reset_in_forked_process";
   (* There is no need to empty [main_monitor_hole]. *)
   let t = create () in

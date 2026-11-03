@@ -1,6 +1,6 @@
 open Core
 module Deferred = Deferred0
-include Ivar0
+include Ivar1
 
 let read = Deferred.of_ivar
 let fill_if_empty t v = if is_empty t then fill_exn t v

@@ -154,13 +154,14 @@ let[@inline] run_job t (scheduler : Scheduler.t) execution_context f a =
 ;;
 
 let[@inline] rec run_external_jobs t (scheduler : Scheduler.t) =
-  match Unique.Lockfree_single_consumer_queue.dequeue_or_null scheduler.external_jobs with
+  let (P { access; value = jobs }) = scheduler.external_jobs in
+  match Unique.Lockfree_single_consumer_queue.dequeue_or_null jobs with
   | Null -> ()
   | This job ->
     let%tydi (External_job.T { execution_context; f; a }) =
-      Capsule.Prim.Data.unwrap_once_unique ~access:Capsule.Initial.access job
+      (Capsule.Prim.Data.unwrap [@mode once unique]) ~access job
     in
-    run_job t scheduler execution_context (fun a -> f #(Capsule.Initial.access, a)) a;
+    run_job t scheduler execution_context (fun a -> f #(access, a)) a;
     run_external_jobs t scheduler
 ;;
 

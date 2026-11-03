@@ -7,6 +7,7 @@ let debug = Debug.clock
 module Alarm = Timing_wheel.Alarm
 module Deferred = Deferred1
 module Scheduler = Scheduler1
+module Synchronous_time_source = Synchronous_time_source1
 
 let upon = Deferred.upon
 let choose = Deferred.choose
@@ -14,14 +15,13 @@ let choice = Deferred.choice
 let ( >>> ) = upon
 
 module T1 = struct
-  include Synchronous_time_source0.T1
+  include Synchronous_time_source.T1
 
   (* We don't include the [id] in the sexp because the user (rightly) can't control it, so
      it's hard to make it deterministic in tests. *)
   let sexp_of_t
     _
     { id = _
-    ; advance_errors = _
     ; am_advancing = _
     ; events
     ; fired_events = _
@@ -64,7 +64,7 @@ let next_alarm_fires_at t = Timing_wheel.next_alarm_fires_at t.events
 let timing_wheel_now t = Timing_wheel.now t.events
 let id t = t.id
 
-module Id = Synchronous_time_source0.Id
+module Id = Synchronous_time_source.Id
 
 let[@zero_alloc] now t =
   if t.is_wall_clock
@@ -78,18 +78,16 @@ let[@zero_alloc] now t =
   else timing_wheel_now t
 ;;
 
-(* We preallocate [send_exn] to avoid allocating it on each call to [advance_clock]. *)
-let send_exn = Some Monitor.send_exn
-let advance_directly t ~to_ = Synchronous_time_source0.advance_clock t ~to_ ~send_exn
+let advance_directly t ~to_ = Synchronous_time_source.advance_clock t ~to_
 
 let advance_directly_stop_on_next_alarm t ~to_ =
-  Synchronous_time_source0.advance_clock_stop_at_next_alarm t ~to_ ~send_exn
+  Synchronous_time_source.advance_clock_stop_at_next_alarm t ~to_
 ;;
 
 let advance_directly_by t by = advance_directly t ~to_:(Time_ns.after (now t) by)
 let advance = advance_directly
 let advance_by = advance_directly_by
-let fire_past_alarms t = Synchronous_time_source0.fire_past_alarms t ~send_exn
+let fire_past_alarms t = Synchronous_time_source.fire_past_alarms t
 let yield t = Bvar.wait (Scheduler.yield t.scheduler)
 let can_run_a_job t = Scheduler.num_pending_jobs t > 0 || Bvar.has_any_waiters t.yield
 
@@ -121,7 +119,7 @@ let advance_by_alarms ?wait_for t ~to_ =
     | Some f -> f ()
   in
   let one_step () =
-    if Synchronous_time_source0.any_fired_events_to_run t
+    if Synchronous_time_source.any_fired_events_to_run t
     then now t, `continue
     else to_, `check_time
   in
@@ -268,7 +266,7 @@ module Event = struct
          While [t.alarm] is still in the timing wheel, this is the same as
          [Alarm.at t.alarm]. *)
       mutable scheduled_at : Time_ns.t
-    ; time_source : Synchronous_time_source0.t
+    ; time_source : Synchronous_time_source.t
     }
   [@@deriving fields ~getters ~iterators:iter, sexp_of]
 
@@ -636,7 +634,7 @@ let advance_directly_if_quiescent t ~to_ =
        pretty broken when waiting for external events, it's not going to be meaningful.
     *)
     can_run_a_job t.scheduler
-    || Synchronous_time_source0.has_events_to_run t
+    || Synchronous_time_source.has_events_to_run t
     || timing_wheel_has_event_at_or_before t.events to_
   in
   if is_quiescent

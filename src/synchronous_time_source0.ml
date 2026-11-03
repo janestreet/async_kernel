@@ -79,7 +79,7 @@ module T1 = struct
       [%sexp
         { status : Status.t
         ; at : Time_ns.t
-        ; interval : (Time_ns.Span.t option[@sexp.option])
+        ; interval : (Time_ns.Span.t or_null[@sexp.or_null])
         }]
     ;;
 
@@ -96,7 +96,7 @@ module T1 = struct
           ; mutable at : Time_ns.t
           ; callback : unit -> unit
           ; execution_context : Execution_context.t
-          ; mutable interval : Time_ns.Span.t option
+          ; mutable interval : Time_ns.Span.t or_null
           ; mutable next_fired : Option.t
           ; mutable prev_fired : Option.t
           ; mutable status : Status.t
@@ -158,7 +158,7 @@ module T1 = struct
       ; callback : unit -> unit
       ; execution_context : Execution_context.t
       ; (* [interval] is the period for the periodic events. *)
-        mutable interval : Time_ns.Span.t option
+        mutable interval : Time_ns.Span.t or_null
       ; (* [next_fired] and [prev_fired] create a doubly-linked (non-circular) list of
            fired events, linked via these fields. An event is added to the list when it
            fires, either because it is added with a time in the past, or because time
@@ -212,7 +212,7 @@ module T1 = struct
           ~status:
             (check (fun (status : Status.t) ->
                match status with
-               | Happening_periodic_event -> assert (Core.Option.is_some t.interval)
+               | Happening_periodic_event -> assert (Or_null.is_this t.interval)
                | Fired | Unscheduled | Scheduled -> ())))
     ;;
 
@@ -251,8 +251,6 @@ module T1 = struct
 
   type -'rw t = 'rw Types.Time_source.t1 =
     { id : Id.t
-    ; (* [advance_errors] accumulates errors raised by alarms run by [advance_by_alarms]. *)
-      mutable advance_errors : Error.t list
     ; (* [am_advancing] is true only during [advance_by_alarms], and is used to cause
          callbacks to raise if they call [advance_by_alarms]. *)
       mutable am_advancing : bool
@@ -280,7 +278,6 @@ module T1 = struct
   let sexp_of_t
     _
     { id = _
-    ; advance_errors = _
     ; am_advancing = _
     ; events
     ; fired_events = _
@@ -321,7 +318,6 @@ module T1 = struct
       let check f = Invariant.check_field t f in
       Fields.iter
         ~id:ignore
-        ~advance_errors:ignore
         ~am_advancing:ignore
         ~events:
           (check (fun events ->
@@ -511,10 +507,10 @@ module Event = struct
     event
   ;;
 
-  let at t at callback = create_and_add t ~at ~interval:None ~callback
+  let at t at callback = create_and_add t ~at ~interval:Null ~callback
 
   let after t span callback =
-    create_and_add t ~at:(Time_ns.after (now t) span) ~interval:None ~callback
+    create_and_add t ~at:(Time_ns.after (now t) span) ~interval:Null ~callback
   ;;
 
   let require_span_at_least_alarm_precision t span =
@@ -535,7 +531,7 @@ module Event = struct
       | Some at -> at
     in
     require_span_at_least_alarm_precision t span;
-    create_and_add t ~at ~interval:(Some span) ~callback
+    create_and_add t ~at ~interval:(This span) ~callback
   ;;
 
   module Abort_result = struct
@@ -549,9 +545,9 @@ module Event = struct
     match event.status with
     | Happening_periodic_event ->
       (match event.interval with
-       | None -> assert false
-       | Some (_ : Time_ns.Span.t) ->
-         event.interval <- None;
+       | Null -> assert false
+       | This (_ : Time_ns.Span.t) ->
+         event.interval <- Null;
          event.status <- Unscheduled;
          Ok)
     | Fired ->
@@ -577,7 +573,7 @@ module Event = struct
             (reason : Abort_result.t)]
   ;;
 
-  let create t callback = create_internal t ~at:Time_ns.epoch ~interval:None ~callback
+  let create t callback = create_internal t ~at:Time_ns.epoch ~interval:Null ~callback
 
   let is_scheduled (event : t) =
     match event.status with
@@ -597,12 +593,12 @@ module Event = struct
       Ok ()
   ;;
 
-  let schedule_at t event at = schedule_at_internal t event at ~interval:None
+  let schedule_at t event at = schedule_at_internal t event at ~interval:Null
   let schedule_after t event span = schedule_at t event (Time_ns.after (now t) span)
 
   let schedule_at_intervals' t event span ~starting_at =
     require_span_at_least_alarm_precision t span;
-    schedule_at_internal t event starting_at ~interval:(Some span)
+    schedule_at_internal t event starting_at ~interval:(This span)
   ;;
 
   let schedule_at_intervals t event span =
@@ -628,7 +624,7 @@ module Event = struct
         fire t event)
     | Unscheduled ->
       event.at <- at;
-      event.interval <- None;
+      event.interval <- Null;
       add t event
   ;;
 
@@ -640,173 +636,4 @@ let run_at t at callback = ignore (Event.at t at callback : Event.t)
 
 let run_at_intervals ?start t span callback =
   ignore (Event.at_intervals ?start t span callback : Event.t)
-;;
-
-type send_exn = Monitor0.t -> ?backtrace:[ `Get | `This of Backtrace.t ] -> exn -> unit
-
-let run_fired_events t ~(send_exn : send_exn option) =
-  let current_execution_context = t.scheduler.current_execution_context in
-  while
-    match%optional (t.fired_events : Event.Option.t) with
-    | None -> false
-    | Some event ->
-      (match event.status with
-       | Happening_periodic_event | Scheduled | Unscheduled -> assert false
-       | Fired ->
-         let new_status =
-           match event.interval with
-           | None -> (Unscheduled : Event.Status.t)
-           | Some _ -> (Happening_periodic_event : Event.Status.t)
-         in
-         remove_from_fired t event ~new_status;
-         (* We set the execution context so that [event.callback] runs in the same context
-            that was in place when [event] was created. *)
-         Scheduler0.set_execution_context t.scheduler event.execution_context;
-         (* Any modification of [status] below needs to first check that the event is
-            still [Happening_periodic_event]. If the event status is not
-            [Happening_periodic_event] then the event's callback must have rescheduled the
-            event. In that case, do not set the status or attempt to reschedule a
-            repeating event.
-
-            This code could be much simpler if we immediately rescheduled the event before
-            running the callback (no need for the Happening_periodic_event state then).
-            One reason we don't do that is that we don't want to automatically reschedule
-            a periodic event if its callback raises. *)
-         (match
-            (* If this is the scheduler's time source, and the scheduler got an uncaught
-               exn, then we don't want to run any more events. *)
-            if not (Scheduler0.is_dead t.scheduler && is_wall_clock t)
-            then event.callback ()
-          with
-          | exception exn ->
-            let backtrace = Backtrace.Exn.most_recent () in
-            (match send_exn with
-             | None ->
-               t.advance_errors
-               <- Error.of_exn ~backtrace:(`This (Backtrace.to_string backtrace)) exn
-                  :: t.advance_errors
-             | Some send_exn ->
-               send_exn event.execution_context.monitor exn ~backtrace:(`This backtrace));
-            Event.set_status_if ~is:Happening_periodic_event event Unscheduled
-          | () ->
-            (match event.interval with
-             | None -> Event.set_status_if ~is:Happening_periodic_event event Unscheduled
-             | Some interval ->
-               if Event.Status.equal Happening_periodic_event event.status
-               then (
-                 (* The event's callback did not reschedule the event. So reschedule the
-                    repeating timer based on the last [at] time. *)
-                 event.at
-                 <- Time_ns.next_multiple
-                      ()
-                      ~base:event.at
-                      ~after:(timing_wheel_now t)
-                      ~interval;
-                 schedule t event)));
-         true)
-  do
-    ()
-  done;
-  Scheduler0.set_execution_context t.scheduler current_execution_context
-;;
-
-let any_fired_events_to_run t = Event.Option.is_some (t.fired_events : Event.Option.t)
-
-let advance_clock t ~to_ ~send_exn =
-  Timing_wheel.advance_clock t.events ~to_ ~handle_fired:t.handle_fired;
-  run_fired_events t ~send_exn
-;;
-
-let advance_clock_stop_at_next_alarm t ~to_ ~send_exn =
-  Timing_wheel.advance_clock_stop_at_next_alarm t.events ~to_ ~handle_fired:t.handle_fired;
-  run_fired_events t ~send_exn
-;;
-
-let fire_past_alarms t ~send_exn =
-  Timing_wheel.fire_past_alarms t.events ~handle_fired:t.handle_fired;
-  run_fired_events t ~send_exn
-;;
-
-let advance_internal t ~to_ ~send_exn =
-  advance_clock t ~to_ ~send_exn;
-  fire_past_alarms t ~send_exn
-;;
-
-let advance_internal_stop_at_next_alarm t ~to_ ~send_exn =
-  advance_clock_stop_at_next_alarm t ~to_ ~send_exn;
-  fire_past_alarms t ~send_exn
-;;
-
-let prepare_to_advance t ~send_exn =
-  if t.am_advancing
-  then
-    raise_s [%sexp "cannot call [advance_by_alarms] or [advance_directly] from callback"];
-  t.am_advancing <- true;
-  (match t.advance_errors with
-   | [] -> ()
-   | _ -> t.advance_errors <- []);
-  run_fired_events t ~send_exn
-;;
-
-let finish_advancing t =
-  t.am_advancing <- false;
-  match t.advance_errors with
-  | [] -> Ok ()
-  | errors ->
-    t.advance_errors <- [];
-    Error (Error.of_list errors)
-;;
-
-let advance_by_alarms t ~to_ =
-  let send_exn = None in
-  prepare_to_advance t ~send_exn;
-  while Time_ns.( < ) (Timing_wheel.now t.events) to_ do
-    advance_internal_stop_at_next_alarm t ~to_ ~send_exn
-  done;
-  finish_advancing t
-;;
-
-let advance_by_alarms_by t by = advance_by_alarms t ~to_:(Time_ns.after (now t) by)
-
-let advance_by_max_alarms_in_each_timing_wheel_interval t ~to_ =
-  let send_exn = None in
-  prepare_to_advance t ~send_exn;
-  let continue = ref true in
-  while !continue do
-    if Timing_wheel.is_empty t.events
-    then continue := false
-    else (
-      let next_alarm_fires_at = Timing_wheel.next_alarm_fires_at_exn t.events in
-      if Time_ns.( >= ) next_alarm_fires_at to_
-      then continue := false
-      else
-        (* We use the actual alarm time, rather than [next_alarm_fires_at], so as not to
-           expose (or accumulate errors associated with) the precision of [Timing_wheel]. *)
-        advance_internal
-          t
-          ~to_:(Timing_wheel.max_alarm_time_in_min_interval_exn t.events)
-          ~send_exn)
-  done;
-  advance_internal t ~to_ ~send_exn;
-  finish_advancing t
-;;
-
-let advance_directly t ~to_ =
-  let send_exn = None in
-  prepare_to_advance t ~send_exn;
-  advance_internal t ~to_ ~send_exn;
-  finish_advancing t
-;;
-
-let advance_directly_by t by = advance_directly t ~to_:(Time_ns.after (now t) by)
-
-let duration_of t f =
-  let start = now t in
-  let result = f () in
-  let duration = Time_ns.diff (now t) start in
-  result, duration
-;;
-
-let max_alarm_time_in_min_timing_wheel_interval t =
-  Timing_wheel.max_alarm_time_in_min_interval t.events
 ;;

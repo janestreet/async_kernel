@@ -98,7 +98,7 @@ module Monitor_exn = struct
     let deferred1 = "Called from Async_kernel__Deferred1" in
     let monitor = "Called from Async_kernel__Monitor" in
     let try_with = "Called from Base__Result.try_with" in
-    let error = "Raised at Base__Error.raise" in
+    let error = "Raised at Base__Error0.raise" in
     fun traces ->
       (* ../test/test_try_with_error_display.ml makes sure this stays up-to-date. *)
       let strip_prefixes lines ~prefixes =

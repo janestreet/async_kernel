@@ -98,6 +98,22 @@ let fold t ~init ~f =
   Ivar.read result
 ;;
 
+let fold_result t ~init ~f =
+  let%tydi (Sequence { state; next }) = Sequence.Expert.view t in
+  let result = Ivar.create () in
+  let rec loop state acc =
+    match next state with
+    | Done -> Ivar.fill_exn result (Ok acc)
+    | Skip { state } -> loop state acc
+    | Yield { state; value } ->
+      upon (f acc value) (function
+        | Ok acc -> loop state acc
+        | Error _ as e -> Ivar.fill_exn result e)
+  in
+  loop state init;
+  Ivar.read result
+;;
+
 let all t =
   let%map res =
     fold t ~init:[] ~f:(fun accum d ->

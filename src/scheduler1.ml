@@ -4,33 +4,9 @@ include Scheduler0
 module Synchronous_time_source = Synchronous_time_source0
 module Event = Synchronous_time_source.Event
 module Alarm = Timing_wheel.Alarm
-module Job_or_event = Synchronous_time_source.T1.Job_or_event
+module Ivar = Ivar0
 
 let debug = Debug.scheduler
-
-module Ivar = struct
-  open Types.Ivar
-
-  let create_with_cell (type a : value_or_null) (cell : (a, Types.Cell.any) Types.Cell.t)
-    : a t
-    =
-    { cell }
-  ;;
-
-  let create (type a : value_or_null) () : a t = create_with_cell Types.Cell.Empty
-
-  let create_full (type a : value_or_null) (a : a) =
-    (* We allocate an immutable ivar and then cast it to a mutable ivar. The immutability
-       allows OCaml to statically allocate the ivar if [a] is constant. This cast is safe
-       because a full ivar is never mutated. We also believe that we will not trigger
-       flambda to spuriously repor warning 59, mutation of known immutable data. All
-       mutations of an ivar cell, i.e. [foo.cell <- ...], are directly preceded by a
-       [match foo.cell] that prevents the [Full] case from reaching the modification. So
-       flambda should always eliminate the [foo.cell <- ...] of a constant [Full] ivar,
-       and not warn. *)
-    (Obj.magic : a Immutable.t -> a t) { cell = Full a }
-  ;;
-end
 
 module Bvar = struct
   include Types.Bvar
@@ -106,7 +82,7 @@ type t = Scheduler0.t =
 
          When running a cycle, we pull external actions at every job and perform them
          immediately. *)
-  ; external_jobs : (External_job.t Unique.Lockfree_single_consumer_queue.t[@sexp.opaque])
+  ; external_jobs : (Types.External_jobs.t[@sexp.opaque])
   ; thread_safe_external_job_hook : (unit -> unit) Atomic.t
   ; (* [job_queued_hook] and [event_added_hook] aim to be used by js_of_ocaml. *)
     (* We use [_ option] here because those hooks will not be set in the common case and
@@ -119,7 +95,7 @@ type t = Scheduler0.t =
   ; mutable check_invariants : bool
   ; mutable max_num_jobs_per_priority_per_cycle : Max_num_jobs_per_priority_per_cycle.t
   ; mutable record_backtraces : bool
-  ; mutable reset_in_forked_process : bool
+  ; reset_in_forked_process : bool Atomic.t
   }
 [@@deriving fields ~getters ~iterators:iter, sexp_of]
 
@@ -276,7 +252,9 @@ let create () =
     ; job_infos_for_cycle = Job_infos_for_cycle.create ()
     ; total_cycle_time = sec 0.
     ; time_source
-    ; external_jobs = Unique.Lockfree_single_consumer_queue.create ()
+    ; external_jobs =
+        (let (P access) = Capsule.Access.current () in
+         P { access; value = Unique.Lockfree_single_consumer_queue.create () })
     ; thread_safe_external_job_hook = Atomic.make ignore
     ; job_queued_hook = None
     ; event_added_hook = None
@@ -286,13 +264,12 @@ let create () =
     ; max_num_jobs_per_priority_per_cycle =
         Async_kernel_config.max_num_jobs_per_priority_per_cycle
     ; record_backtraces = Async_kernel_config.record_backtraces
-    ; reset_in_forked_process = false
+    ; reset_in_forked_process = Atomic.make false
     }
   and events =
     Timing_wheel.create ~config:Async_kernel_config.timing_wheel_config ~start:now
   and time_source : _ Synchronous_time_source.T1.t =
     { id = Types.Time_source_id.create ()
-    ; advance_errors = []
     ; am_advancing = false
     ; events
     ; handle_fired = (fun alarm -> handle_fired time_source (Alarm.value events alarm))
@@ -365,7 +342,7 @@ let with_execution_context1 t tmp_context ~(local_ f) x =
   protectx ~f x ~finally:(fun _ -> set_execution_context t old_context)
 ;;
 
-let with_execution_context t tmp_context ~(local_ f) =
+let with_execution_context t tmp_context ~(local_ f : _ @ once) =
   with_execution_context1 t tmp_context ~f ()
 ;;
 
@@ -427,7 +404,6 @@ let create_time_source
   let events = Timing_wheel.create ~config:timing_wheel_config ~start:now in
   let rec time_source : _ Synchronous_time_source.T1.t =
     { id = Types.Time_source_id.create ()
-    ; advance_errors = []
     ; am_advancing = false
     ; events
     ; handle_fired = (fun alarm -> handle_fired time_source (Alarm.value events alarm))

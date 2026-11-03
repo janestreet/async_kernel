@@ -105,7 +105,7 @@ module Debug_tag = struct
       | Writer
     [@@deriving compare ~localize, sexp]
 
-    let equal = [%compare.equal: t]
+    let equal = ([%compare.equal: t] [@mode local])
   end
 
   include T

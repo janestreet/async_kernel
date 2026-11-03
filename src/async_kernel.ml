@@ -63,6 +63,8 @@ let with_timeout_exn = Clock_ns.with_timeout_exn
 let within = Scheduler.within
 let within' = Scheduler.within'
 
+include Unyielding (** @inline *)
+
 (** {2 Infix operators and [Let_syntax] support} *)
 
 include (Deferred : Monad.Infix with type 'a t := 'a Deferred.t)
@@ -85,7 +87,7 @@ include Deferred.Let_syntax
 module Async_kernel_private = struct
   module Debug = Debug
   module Eager_deferred0 = Eager_deferred0
-  module Ivar0 = Ivar0
+  module Ivar1 = Ivar1
   module Ivar_filler = Ivar_filler
   module Job = Job
   module Stack_or_counter = Stack_or_counter

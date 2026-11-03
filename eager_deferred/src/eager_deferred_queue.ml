@@ -100,7 +100,7 @@ module Queue = struct
   let filter_mapi_generic
     q
     ~f
-    ~(of_result : 'a -> 'b -> local_ 'c filter_map_generic_helper)
+    ~(of_result : 'a -> 'b -> 'c filter_map_generic_helper @ local)
     =
     let iter = Queue.Iteration.start q in
     let len = Queue.length q in
@@ -174,7 +174,7 @@ module Queue = struct
     | Continue
     | Finish of global_ 'a
 
-  let iter_result q ~f ~(consider : _ -> _ -> local_ _ fold_result_helper) ~finish =
+  let iter_result q ~f ~(consider : _ -> _ -> _ fold_result_helper @ local) ~finish =
     let iter = Queue.Iteration.start q in
     let len = Queue.length q in
     let iref = ref 0 in

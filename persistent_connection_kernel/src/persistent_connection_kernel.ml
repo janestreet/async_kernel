@@ -53,9 +53,9 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
       Sexp.equal (to_sexp e1) (to_sexp e2)
     ;;
 
-    let equal e1 e2 =
+    let%template equal (e1 @ local) (e2 @ local) =
       match e1, e2 with
-      | Conn_error e1, Conn_error e2 -> Conn_err.equal e1 e2
+      | Conn_error e1, Conn_error e2 -> (Conn_err.equal [@mode local]) e1 e2
       | Exception e1, Exception e2 -> same_error e1 e2
       | _ -> false
     ;;
@@ -198,12 +198,22 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
     ;;
 
     let abort_reconnecting_with_no_active_connection t =
-      Ivar.fill_exn t.close_started ();
-      Ivar.fill_exn t.close_finished ();
-      Ivar.fill_exn t.conn `Close_started
+      (* [close] may have filled [close_started] while the connection attempt was in
+         flight. If so, it is waiting on [t.conn] and will fill [close_finished] itself
+         once we fill [t.conn] below. Otherwise we are the only closer and own both. *)
+      if Ivar.is_empty t.close_started
+      then (
+        Ivar.fill_exn t.close_started ();
+        Ivar.fill_exn t.close_finished ());
+      Ivar.fill_exn t.conn `Close_started;
+      (* This is slightly strange but is an incremental step to try and make the control
+         flow less footgun-y by adding a roadbump to using this in the main
+         [create_with_connect_context]'s [Deferred.repeat_until_finished] and not being
+         [`Finished]. *)
+      `Finished ()
     ;;
 
-    let create_with_connect_context
+    let%template[@mode m = (local, global)] create_with_connect_context
       (type address)
       ~server_name
       ?(on_event = fun _ -> Deferred.unit)
@@ -211,7 +221,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
       ?(random_state = `State Random.State.default)
       ?(time_source = Time_source.wall_clock ())
       ~connect
-      ~address:(module Address : Address with type t = address)
+      ~address:(module Address : Address with type t = address[@mode m])
       get_address
       =
       let event_handler = { Event_handler.server_name; on_event } in
@@ -256,7 +266,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
         ; close_started = Ivar.create ()
         ; close_finished
         ; abort = abort_ivar
-        ; address_equal = Address.equal
+        ; address_equal = (fun a b -> (Address.equal [@mode m]) a b)
         ; sexp_of_address = Address.sexp_of_t
         ; connect_context = context
         ; parent_monitor = Monitor.current ()
@@ -270,8 +280,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
         match%bind try_connecting_until_successful t with
         | `Close_started -> return (`Finished ())
         | `Aborted (_ : Error.t) ->
-          abort_reconnecting_with_no_active_connection t;
-          return (`Finished ())
+          return (abort_reconnecting_with_no_active_connection t)
         | `Ok (conn, ready_to_retry_connecting) ->
           let%bind () = handle_event t (Connected conn) in
           let%bind () = Conn.close_finished conn in
@@ -294,14 +303,12 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
             `Finished ())
           else (
             match Ivar.peek t.abort with
-            | Some (_ : Error.t) ->
-              abort_reconnecting_with_no_active_connection t;
-              `Finished ()
+            | Some (_ : Error.t) -> abort_reconnecting_with_no_active_connection t
             | None -> `Repeat ()));
       t
     ;;
 
-    let create
+    let%template[@mode m = (local, global)] create
       ~server_name
       ?on_event
       ?retry_delay
@@ -311,7 +318,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
       ~address
       get_address
       =
-      create_with_connect_context
+      (create_with_connect_context [@mode m])
         ~server_name
         ?on_event
         ?retry_delay
@@ -436,7 +443,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
   let connected_or_failed_to_connect (T t) = Poly.connected_or_failed_to_connect t
   let connected (T t) = Poly.connected t
 
-  let create
+  let%template[@mode m = (local, global)] create
     ~server_name
     ?on_event
     ?retry_delay
@@ -447,7 +454,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
     get_address
     =
     T
-      (Poly.create
+      ((Poly.create [@mode m])
          ~server_name
          ?on_event
          ?retry_delay
@@ -458,7 +465,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
          get_address)
   ;;
 
-  let create_with_connect_context
+  let%template[@mode m = (local, global)] create_with_connect_context
     ~server_name
     ?on_event
     ?retry_delay
@@ -469,7 +476,7 @@ module Make' (Conn_err : Connection_error) (Conn : Closable) = struct
     get_address
     =
     T
-      (Poly.create_with_connect_context
+      ((Poly.create_with_connect_context [@mode m])
          ~server_name
          ?on_event
          ?retry_delay

@@ -63,7 +63,7 @@ let create_with_parent ~(here : [%call_pos]) ?info ?name parent =
          | None -> Report_uncaught_exn
          | Some parent -> Parent parent)
     ; id
-    ; next_error = { cell = Empty }
+    ; next_error = Ivar0.create ()
     ; handlers_for_all_errors = Bag.create ()
     ; tails_for_all_errors = []
     ; has_seen_error = false

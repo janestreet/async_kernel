@@ -4,7 +4,7 @@
     at some point become determined with value v, and will henceforth always be determined
     with value v. *)
 
-[@@@implicit_kind: ('a : value_or_null)]
+[@@@implicit_kind: ('a : value_or_null) * ('a_nn : value)]
 
 open! Core
 open! Import
@@ -27,6 +27,9 @@ val upon : 'a t -> ('a -> unit) -> unit
 
 (** [peek t] returns [Some v] iff [t] is determined with value [v]. *)
 val peek : 'a t -> 'a option
+
+(** [peek_or_null t] is like [peek t] but returns an or_null to avoid allocating *)
+val peek_or_null : 'a_nn t -> 'a_nn or_null
 
 (** [value_exn t] returns [v] if [t] is determined with value [v], and raises otherwise. *)
 val value_exn : 'a t -> 'a

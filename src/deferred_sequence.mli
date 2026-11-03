@@ -10,6 +10,12 @@ val fold_mapi
   -> fold_f:('acc -> 'b -> 'acc)
   -> 'acc Deferred1.t
 
+val fold_result
+  :  'a Sequence.t
+  -> init:'accum
+  -> f:('accum -> 'a -> ('accum, 'e) Result.t Deferred1.t)
+  -> ('accum, 'e) Result.t Deferred1.t
+
 val count
   :  ?how:Monad_sequence.how
   -> 'a Sequence.t

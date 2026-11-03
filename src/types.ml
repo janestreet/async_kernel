@@ -21,9 +21,19 @@ module rec Cell : sig
     | `Indir
     ]
 
+  (* The ['b] is used to encode the constructor. This allows us to write functions that
+     take only one of the constructors, with no runtime test.
+
+     We maintain the invariant that the directed graph with ivars as nodes and [Indir]s as
+     edges is acyclic. The only functions that create an [Indir] are [squash] and
+     [connect], and for those, the target of the [Indir] is always a non-[Indir]. Thus,
+     the newly added edges are never part of a cycle. *)
   type ('a : value_or_null, 'b) t =
     | Empty_one_or_more_handlers :
-        { mutable run : 'a -> unit
+        { (* [run] is mutable so we can set it to [ignore] when the handler is removed.
+             This is used when we install a handler on a full ivar since it is immediately
+             added to the scheduler. *)
+          mutable run : 'a -> unit
         ; execution_context : Execution_context.t
         ; mutable prev : 'a Handler.t
         ; mutable next : 'a Handler.t
@@ -154,7 +164,7 @@ and Event : sig
     ; mutable at : Time_ns.t
     ; callback : unit -> unit
     ; execution_context : Execution_context.t
-    ; mutable interval : Time_ns.Span.t option
+    ; mutable interval : Time_ns.Span.t or_null
     ; mutable next_fired : Option.t
     ; mutable prev_fired : Option.t
     ; mutable status : Status.t
@@ -163,16 +173,30 @@ end =
   Event
 
 and External_job : sig
-  type 'a inner =
+  (** Even though [f] is already nonportable and lives in capsule ['k], we still have it
+      take an explicit ['k Capsule.Access.t]. This is morally redundant, but it seems
+      needed when constructing these values using [Capsule.Data.create]. *)
+  type ('a, 'k) inner =
     { execution_context : Execution_context.t @@ aliased many
-    ; f : #(Capsule.Initial.k Capsule.Access.t * 'a) @ unique -> unit
+    ; f : #('k Capsule.Access.t * 'a) @ unique -> unit
     ; a : 'a @@ many
     }
 
-  type t' = T : 'a inner -> t' [@@unboxed]
-  type t : value mod contended portable = t' Capsule.Initial.Data.t
+  type 'k t' = T : ('a, 'k) inner -> 'k t' [@@unboxed]
+  type 'k t : value mod contended portable = ('k t', 'k) Capsule.Data.t
 end =
   External_job
+
+and External_jobs : sig
+  module Inner : sig
+    type 'k t = 'k External_job.t Unique.Lockfree_single_consumer_queue.t
+  end
+
+  (** Even though the queue itself is portable, the individual jobs need to run in the
+      original capsule ['k] the job queue was created in. *)
+  type t = Implicit_capsule.Make(Inner).t
+end =
+  External_jobs
 
 and Job : sig
   type slots = (Execution_context.t, Obj.t -> unit, Obj.t) Pool.Slots.t3
@@ -235,7 +259,7 @@ and Scheduler : sig
     ; job_infos_for_cycle : Job_infos_for_cycle.t
     ; mutable total_cycle_time : Time_ns.Span.t
     ; mutable time_source : read_write Time_source.t1
-    ; external_jobs : External_job.t Unique.Lockfree_single_consumer_queue.t
+    ; external_jobs : External_jobs.t
     ; thread_safe_external_job_hook : (unit -> unit) Atomic.t
     ; mutable job_queued_hook : (Priority.t -> unit) option
     ; mutable event_added_hook : (Time_ns.t -> unit) option
@@ -244,7 +268,7 @@ and Scheduler : sig
     ; mutable check_invariants : bool
     ; mutable max_num_jobs_per_priority_per_cycle : Max_num_jobs_per_priority_per_cycle.t
     ; mutable record_backtraces : bool
-    ; mutable reset_in_forked_process : bool
+    ; reset_in_forked_process : bool Atomic.t
     }
 end =
   Scheduler
@@ -260,7 +284,6 @@ and Time_source_id : Unique_id.Id = Unique_id.Int63 ()
 and Time_source : sig
   type -'rw t1 =
     { id : Time_source_id.t
-    ; mutable advance_errors : Error.t list
     ; mutable am_advancing : bool
     ; events : Job_or_event.t Timing_wheel.t
     ; mutable fired_events : Event.Option.t

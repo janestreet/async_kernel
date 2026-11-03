@@ -28,6 +28,7 @@ let invariant = Deferred1.invariant
 let is_determined = Deferred1.is_determined
 let never = Deferred1.never
 let peek = Deferred1.peek
+let peek_or_null = Deferred1.peek_or_null
 let unit = Deferred1.unit
 let value_exn = Deferred1.value_exn
 let upon t f = if is_determined t then f (value_exn t) else Deferred1.upon t f
